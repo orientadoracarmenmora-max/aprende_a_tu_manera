@@ -166,7 +166,178 @@
 .slide:nth-child(7) .slide-foot{margin-top:32px;padding-top:18px}
 .prompt-label{white-space:normal}
 @media(max-width:800px){.slide:nth-child(7){min-height:680px}}
-</style></head>
+</style><script>
+const FUENTE_PIPER = "\nlet model, config, phonemizer;\nconst phonemizerBase = 'https://cdn.jsdelivr.net/npm/@diffusionstudio/piper-wasm@1.0.0/build/';\nconst runtimeBase = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.17.3/dist/';\nconst voiceBase = 'https://huggingface.co/rhasspy/piper-voices/resolve/main/es/es_ES/';\nconst models = {\n  piper: 'sharvard/medium/es_ES-sharvard-medium.onnx'\n};\nlet phrases = [];\n\nasync function fetchModel(url) {\n  let cache;\n  try {\n    cache = await self.caches.open('piper-sharvard-v1');\n    const saved = await cache.match(url);\n    if (saved) return { response: saved, save: async () => {} };\n  } catch (error) {\n    console.warn('Piper: almacenamiento no disponible', error);\n  }\n  const response = await fetch(url);\n  if (!response.ok) throw new Error('Descarga de Piper: ' + response.status);\n  const copy = cache ? response.clone() : null;\n  return {\n    response,\n    async save() {\n      if (!copy) return;\n      try {\n        await cache.put(url, copy);\n      } catch (error) {\n        console.warn('Piper: no se pudo guardar la voz', error);\n      }\n    }\n  };\n}\n\nasync function readVoiceModel(response) {\n  const total = Number(response.headers.get('content-length'));\n  if (!total || !response.body) return response.arrayBuffer();\n  const reader = response.body.getReader();\n  const chunks = [];\n  let loaded = 0;\n  let lastPercent = -1;\n  while (true) {\n    const { done, value } = await reader.read();\n    if (done) break;\n    chunks.push(value);\n    loaded += value.byteLength;\n    const percent = Math.min(99, Math.floor(loaded * 100 / total));\n    if (percent !== lastPercent) {\n      lastPercent = percent;\n      self.postMessage({ percent });\n    }\n  }\n  return new Blob(chunks).arrayBuffer();\n}\n\nlet pending = Promise.resolve();\nself.onmessage = ({ data }) => {\n  pending = pending.then(() => synthesize(data));\n};\n\nasync function synthesize({ text, speed, id, modelKey }) {\n  try {\n    if (!model) {\n      const modelUrl = voiceBase + models[modelKey];\n      importScripts(runtimeBase + 'ort.wasm.min.js',\n        'https://cdn.jsdelivr.net/gh/piper-tts/piper-tts.github.io@main/vendor/phonemize/piper_phonemize.js');\n      ort.env.wasm.wasmPaths = runtimeBase;\n      ort.env.wasm.numThreads = 1;\n      const [voiceFile, settings] = await Promise.all([fetchModel(modelUrl), fetchModel(modelUrl + '.json')]);\n      const [modelBytes, voiceConfig] = await Promise.all([\n        readVoiceModel(voiceFile.response),\n        settings.response.json(),\n        voiceFile.save(),\n        settings.save()\n      ]);\n      self.postMessage({ percent: 100 });\n      config = voiceConfig;\n      model = await ort.InferenceSession.create(modelBytes, { executionProviders: ['wasm'] });\n      phonemizer = await createPiperPhonemize({\n        locateFile: file => phonemizerBase + file,\n        print: line => phrases.push(JSON.parse(line))\n      });\n    }\n    phrases = [];\n    phonemizer.callMain(['--espeak_data', '/espeak-ng-data', '--language', config.espeak.voice,\n      '--input', JSON.stringify([{ text }])]);\n    const ids = phrases.flatMap(phrase => phrase.phoneme_ids);\n    const eos = config.phoneme_id_map['$'][0];\n    const samples = [];\n    const gap = new Float32Array(Math.round(config.audio.sample_rate * 0.18));\n    for (let start = 0; start < ids.length;) {\n      const end = ids.indexOf(eos, start);\n      const sentence = ids.slice(start, end < 0 ? ids.length : end + 1);\n      start += sentence.length;\n      const inputs = {\n        input: new ort.Tensor('int64', BigInt64Array.from(sentence, BigInt), [1, sentence.length]),\n        input_lengths: new ort.Tensor('int64', [BigInt(sentence.length)], [1]),\n        scales: new ort.Tensor('float32', [config.inference.noise_scale, config.inference.length_scale / speed, config.inference.noise_w], [3]),\n      };\n      if (config.num_speakers > 1) inputs.sid = new ort.Tensor('int64', [1n], [1]);\n      const { output } = await model.run(inputs);\n      samples.push(new Float32Array(output.data), gap);\n    }\n    if (!samples.length) throw new Error('Piper no produjo audio.');\n    const pcm = new Float32Array(samples.reduce((length, chunk) => length + chunk.length, 0));\n    let offset = 0;\n    for (const chunk of samples) {\n      pcm.set(chunk, offset);\n      offset += chunk.length;\n    }\n    self.postMessage({ id, pcm, sampleRate: config.audio.sample_rate }, [pcm.buffer]);\n  } catch (error) {\n    self.postMessage({ id, error: String(error) });\n  }\n}\n";
+function crearLectorTutoria(selector, velocidad, estado, ocupado) {
+  const synth = window.speechSynthesis;
+  const Audio = window.AudioContext || window.webkitAudioContext;
+  const piper = Boolean(Audio && window.Worker && window.WebAssembly && window.isSecureContext && location.protocol !== 'file:');
+  const ua = navigator.userAgent;
+  const chrome = /\b(?:Chrome|CriOS)\//.test(ua) && !/\b(?:Edg|EdgA|EdgiOS|OPR|SamsungBrowser)\//.test(ua);
+  const safari = /\bVersion\//.test(ua) && /\bSafari\//.test(ua) && !/\b(?:Chrome|CriOS|Chromium|FxiOS|EdgiOS|OPiOS)\//.test(ua);
+  const opciones = chrome ? ['google', 'device', 'piper'] : safari ? ['piper', 'device'] : ['device', 'piper'];
+  const clave = 'voz-tutoria:' + location.pathname;
+  let elegida = '';
+  try { elegida = localStorage.getItem(clave) || ''; } catch {}
+  let worker, audio, source, temporizador, solicitud = 0;
+  let activado = false;
+
+  function voces() {
+    const lista = synth?.getVoices().filter(item => /^es[-_]ES$/i.test(item.lang)) || [];
+    const google = lista.find(item => /google/i.test(item.name));
+    const otras = lista.filter(item => !/google/i.test(item.name));
+    const device = otras.find(item => item.localService && item.default)
+      || otras.find(item => item.localService) || otras.find(item => item.default);
+    return {google, device, otras:otras.filter(item => item.localService && item !== device)};
+  }
+
+  function cargar() {
+    const {google, device, otras} = voces();
+    const googleOption = new Option(google ? 'Google Español' : 'Google Español · No disponible', 'google');
+    googleOption.disabled = !google;
+    selector.replaceChildren(
+      new Option(chrome ? 'Automática · Google Español → Dispositivo → Piper' : safari ? 'Automática · Piper → Dispositivo' : 'Automática · Dispositivo → Piper', ''),
+      googleOption,
+      new Option(device ? 'Dispositivo · ' + device.name : 'Voz del dispositivo', 'device'),
+      new Option('Piper Sharvard · Español de España', 'piper'),
+      ...otras.map(item => new Option(item.name + ' · es-ES', item.voiceURI))
+    );
+    if ([...selector.options].some(o => o.value === elegida && !o.disabled)) selector.value = elegida;
+  }
+
+  function detener() {
+    solicitud++;
+    clearTimeout(temporizador);
+    if (activado) synth?.cancel();
+    activado = false;
+    if (source) {
+      source.onended = null;
+      source.stop();
+      source.disconnect();
+      source = null;
+    }
+    ocupado(false);
+  }
+
+  function hablar(fragmentos) {
+    detener();
+    const cola = fragmentos.map(parte => typeof parte === 'string' ? {text:parte,pause:0} : parte).filter(parte => parte.text?.trim());
+    if (!cola.length) return;
+    const turno = solicitud;
+    const rate = Number(velocidad.value) || 1;
+    const {google, device, otras} = voces();
+    const seleccion = selector.value;
+    const disponibles = {google, device, piper:piper ? 'piper' : null};
+    const orden = seleccion
+      ? [Object.hasOwn(disponibles, seleccion) ? disponibles[seleccion] : otras.find(voz => voz.voiceURI === seleccion)]
+      : opciones.map(clave => disponibles[clave]);
+    const candidatas = orden.filter(Boolean);
+    let indice = 0;
+
+    function finalizar(mensaje) {
+      clearTimeout(temporizador);
+      ocupado(false);
+      estado(mensaje);
+    }
+
+    function probar() {
+      if (turno !== solicitud) return;
+      const voz = candidatas.shift();
+      if (!voz) {
+        finalizar('No se ha podido leer con una voz de español de España. Prueba otra opción del menú.');
+        return;
+      }
+      if (voz === 'piper') {
+        leerPiper();
+        return;
+      }
+      estado('Leyendo con ' + voz.name + '…');
+      function siguiente() {
+        if (turno !== solicitud) return;
+        if (indice === cola.length) { finalizar('Lectura terminada.'); return; }
+        const parte = cola[indice];
+        const frase = new SpeechSynthesisUtterance(parte.text);
+        frase.voice = voz;
+        frase.lang = 'es-ES';
+        frase.rate = rate;
+        frase.onend = () => {
+          if (turno !== solicitud) return;
+          indice++;
+          temporizador = setTimeout(siguiente, parte.pause || 0);
+        };
+        frase.onerror = probar;
+        try { activado = true; synth.speak(frase); }
+        catch { probar(); }
+      }
+      siguiente();
+    }
+
+    function leerPiper() {
+      estado('Preparando la voz de Piper Sharvard…');
+      let fallido = false;
+      function fallo() {
+        if (turno !== solicitud || fallido) return;
+        fallido = true;
+        clearTimeout(temporizador);
+        worker?.terminate();
+        worker = null;
+        probar();
+      }
+      try {
+        audio ||= new Audio();
+        const ready = audio.resume();
+        ready.catch(fallo);
+        if (!worker) {
+          const url = URL.createObjectURL(new Blob([FUENTE_PIPER], {type:'text/javascript'}));
+          try { worker = new Worker(url); }
+          finally { URL.revokeObjectURL(url); }
+        }
+        worker.onerror = fallo;
+        worker.onmessage = async ({data}) => {
+          if (turno !== solicitud || fallido || data.id !== turno) return;
+          if (data.error) { fallo(); return; }
+          try {
+            await ready;
+            if (turno !== solicitud) return;
+            const buffer = audio.createBuffer(1, data.pcm.length, data.sampleRate);
+            buffer.getChannelData(0).set(data.pcm);
+            source = audio.createBufferSource();
+            source.buffer = buffer;
+            source.connect(audio.destination);
+            source.onended = () => {
+              if (turno !== solicitud) return;
+              source.disconnect();
+              source = null;
+              finalizar('Lectura terminada.');
+            };
+            source.start();
+            clearTimeout(temporizador);
+            estado('Leyendo con Piper Sharvard…');
+          } catch { fallo(); }
+        };
+        temporizador = setTimeout(fallo, 240000);
+        worker.postMessage({
+          text:cola.slice(indice).map(parte => parte.text.replace(/([\p{L}\p{N}])$/u, '$1.')).join(' '),
+          speed:rate, modelKey:'piper', id:turno
+        });
+      } catch { fallo(); }
+    }
+
+    ocupado(true);
+    probar();
+  }
+
+  selector.addEventListener('change', () => {
+    elegida = selector.value;
+    try { localStorage.setItem(clave, elegida); } catch {}
+    detener();
+  });
+  synth?.addEventListener('voiceschanged', cargar);
+  cargar();
+  return {hablar, detener};
+}
+
+</script></head>
  <body data-template-id="__page-root" style="background: rgb(227, 245, 239);">
   <main class="presentation">
    <div class="canva-reader" role="region" aria-label="Lectura en voz alta">
@@ -541,54 +712,22 @@
 const canvaNarrations=["Hoy vamos a trabajar el siguiente tema: ¿y si la inteligencia artificial te ayudara a aprender? No se trata de que copies las respuestas que te ofrece la IA. Se trata de entender lo que antes parecía difícil. Hoy vamos a probarlo.", "¿Qué vamos a descubrir hoy? En primer lugar, vamos a aprender a hablar bien con la IA y a escribir un buen prompt. En segundo lugar, vamos a elegir cómo aprender: a través de explicaciones, imágenes, vídeos o canciones. Además, vamos a conocer algunas herramientas, como ChatGPT, NotebookLM y otras inteligencias artificiales. Y, por último, vamos a ver un ejemplo real: cómo pasar de un ejercicio a un vídeo.", "Una idea, muchas formas de aprender. Por un lado, ChatGPT nos va a ayudar a resolver dudas y a recibir explicaciones paso a paso. Además, NotebookLM nos permitirá convertir apuntes en vídeos, audios e infografías. También podremos utilizar canciones creadas con inteligencia artificial para memorizar y repasar contenidos con música. Y, con otras herramientas, podremos crear presentaciones, vídeos y materiales para estudiar. Así, con la IA puedes aprender a tu manera: viendo, escuchando o practicando.", "¿Pedir la respuesta o aprender? Si hacemos una petición rápida, como: escribe cuarenta y cinco mil en notación científica, vamos a obtener el resultado. Una petición para aprender sería: enséñame a escribir cuarenta y cinco mil en notación científica, pero paso a paso, para entender cómo hacerlo. La diferencia está en que, además del resultado, queremos comprender el proceso.", "Vamos a probar con un ejercicio práctico. ¿Cómo escribirías este número en notación científica? El número es cuarenta y cinco mil. Antes de continuar, piensa: ¿quieres la respuesta o quieres aprender a hacerlo?", "¿Y si solo le pedimos la respuesta? ¿Qué sucede? Vamos a verlo con este ejemplo. Le escribimos a ChatGPT: escribe cuarenta y cinco mil en notación científica. Y ChatGPT nos responde: cuarenta y cinco mil es igual a cuatro coma cinco por diez elevado a cuatro. Pero, con esta respuesta, ¿sabemos cómo se hace?", "¿Cómo conseguimos que la IA nos ayude a aprender? En primer lugar, tenemos que explicarle lo que necesitamos. No basta con pedirle una respuesta. Además, le decimos cómo queremos aprender: con palabras sencillas, ejemplos y explicaciones paso a paso. Por último, escribimos un buen prompt. Cuanto mejor expliquemos lo que necesitamos, más útil podrá ser su ayuda. Recuerda esta idea: un buen prompt puede convertir una respuesta en una explicación que entiendas.", "¿Cuáles son las cinco piezas de un buen prompt? En primer lugar, mi contexto: explicar desde dónde parto. En segundo lugar, el papel que le pedimos a la IA. Después, mi objetivo: qué quiero conseguir. A continuación, cómo me lo explicas: utilizar palabras sencillas y ejemplos fáciles de entender. Y, por último, cómo me ayudas: guiarme paso a paso y aclarar las dudas que me vayan surgiendo.", "Construimos nuestro prompt paso a paso. Empezamos por mi contexto: estoy estudiando cuarto de la ESO. Después, indicamos el papel que le pedimos a la IA: actúa como mi profesor particular. A continuación, explicamos mi objetivo: enséñame a escribir cuarenta y cinco mil en notación científica. Ahora añadimos cómo me lo explicas: utiliza palabras sencillas y ejemplos fáciles de entender. Y, por último, concretamos cómo me ayudas: guíame paso a paso y aclara las dudas que me vayan surgiendo.", "Vídeo educativo con NotebookLM. Vamos a pasar de la fuente al vídeo. Primero, añadimos una fuente con la información que queremos trabajar; en este caso, sobre cómo escribir cuarenta y cinco mil en notación científica. Después, escribimos un prompt que indique qué queremos aprender y cómo necesitamos que se explique. Por último, generamos el vídeo y revisamos que la explicación sea correcta y se entienda. Ahora puedes reproducir el vídeo del taller.", "Esto es solo el comienzo. Próximamente veremos cómo podemos aprender a hablar con la IA y cómo transformar apuntes con NotebookLM. También crearemos audios, vídeos e infografías. Estudiaremos con canciones y prepararemos repasos y exámenes."];
 /* Lectura guiada de la diapositiva visible. */
 (()=>{
-  const synth=window.speechSynthesis;
   const listen=document.getElementById('listen-slide');
   const stop=document.getElementById('stop-reading');
   const voice=document.getElementById('reader-voice');
   const rate=document.getElementById('reader-rate');
   const status=document.getElementById('reader-status');
   const test=document.getElementById('test-reader-voice');
-  let revision=0,utterance=null;
-  function cancel(){revision++;if(synth)synth.cancel();utterance=null;stop.disabled=true;status.textContent='Lectura detenida.';}
+  const lector=crearLectorTutoria(voice,rate,mensaje=>status.textContent=mensaje,leyendo=>stop.disabled=!leyendo);
+  function cancel(){lector.detener();status.textContent='Lectura detenida.';}
   window.stopCanvaReading=cancel;
-  if(!synth){listen.disabled=true;test.disabled=true;voice.disabled=true;rate.disabled=true;status.textContent='Este navegador no dispone de lectura en voz alta.';return;}
-  let manualVoice;
-  function loadVoices(){
-    const language = item => item.lang.toLowerCase().replace('_', '-');
-    const available = synth.getVoices().filter(item => /^es(?:-|$)/.test(language(item)) && language(item) !== 'es-mx');
-    voice.replaceChildren();
-    for(const item of available){
-      voice.append(new Option(item.name+' ('+item.lang+')',item.voiceURI));
-    }
-    if(!available.length){
-      voice.append(new Option('Voz del dispositivo',''));
-      return;
-    }
-    const preferred = available.find(item => item.voiceURI === manualVoice)
-      || available.find(item => language(item) === 'es-es' && /^Google español$/i.test(item.name))
-      || available.find(item => language(item) === 'es-es' && /^M[oó]nica(?:$|\s|\()/i.test(item.name))
-      || available.find(item => language(item) === 'es-es')
-      || available[0];
-    voice.value = preferred.voiceURI;
-  }
   function normalize(text){return text.replace(/45\.000/g,'cuarenta y cinco mil').replace(/4,5\s*×\s*10⁴/g,'cuatro coma cinco por diez elevado a cuatro').replace(/4\.?º\s*de ESO/g,'cuarto de E S O');}
   function speak(text){
-    cancel();const token=revision;
+    cancel();
     const chunks=normalize(text).match(/[^.!?\n]+[.!?\n]*|[.!?]/g)||[];
     const queue=chunks.map(s=>s.trim()).filter(s=>s&&/[\p{L}\p{N}]/u.test(s));
     if(!queue.length){status.textContent='No hay texto para escuchar.';return;}
-    stop.disabled=false;
-    function next(){
-      if(token!==revision)return;
-      const line=queue.shift();if(!line){stop.disabled=true;utterance=null;status.textContent='Lectura finalizada.';return;}
-      utterance=new SpeechSynthesisUtterance(line);utterance.lang='es-ES';utterance.rate=Number(rate.value);
-      utterance.voice=synth.getVoices().find(v=>v.voiceURI===voice.value)||null;
-      utterance.onstart=()=>{if(token===revision)status.textContent='Leyendo la diapositiva.';};
-      utterance.onend=next;
-      utterance.onerror=()=>{if(token===revision){cancel();status.textContent='No se ha podido leer. Prueba otra voz.';}};
-      synth.speak(utterance);
-    }
-    next();
+    lector.hablar(queue);
   }
   listen.addEventListener('click',()=>{
     const slide=document.querySelector('.slide.active');
@@ -599,8 +738,7 @@ const canvaNarrations=["Hoy vamos a trabajar el siguiente tema: ¿y si la inteli
   });
   stop.addEventListener('click',cancel);
   test.addEventListener('click',()=>speak('Hola. Puedes aprender a tu manera.'));
-  voice.addEventListener('change',()=>{manualVoice=voice.value;cancel();});rate.addEventListener('change',cancel);
-  loadVoices();synth.addEventListener('voiceschanged',loadVoices);
+  rate.addEventListener('change',cancel);
   window.addEventListener('pagehide',cancel);
 })();
 const driveFrame=document.getElementById('drive-video');
