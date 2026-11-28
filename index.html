@@ -354,19 +354,19 @@ function crearLectorTutoria(selector, velocidad, estado, ocupado) {
   return {hablar, detener};
 }
 
-</script></head>
+</script><style id="phonon-credits-style">.info-access-row{display:inline-flex;align-items:center;gap:.35rem;flex:none;max-width:100%}.info-access-row>.phonon-info-trigger{flex:none;min-width:2.15rem;padding:.3rem;border-radius:50%;aspect-ratio:1}.phonon-info-dialog{max-width:min(34rem,calc(100% - 2rem));max-height:85vh;overflow:auto;color:CanvasText;background:Canvas;border:1px solid currentColor;border-radius:1rem;padding:1.1rem}.phonon-info-dialog::backdrop{background:#0007}</style></head>
  <body data-template-id="__page-root" style="background: rgb(227, 245, 239);">
   <main class="presentation">
    <div class="canva-reader" role="region" aria-label="Lectura en voz alta">
     <button id="listen-slide" type="button">Escuchar</button>
     <button id="stop-reading" type="button" disabled>Detener</button>
-    <details id="reader-options"><summary>Elegir voz y velocidad</summary>
+    <div class="info-access-row"><button type="button" class="phonon-info-trigger" aria-label="Información" aria-haspopup="dialog" aria-controls="phonon-info-dialog" id="phonon-info-trigger">ⓘ</button><details id="reader-options"><summary>Accesibilidad</summary>
      <div class="voice-options">
       <label for="reader-voice">Voz en español<select id="reader-voice"><option value="">Voz del dispositivo</option></select></label>
       <label for="reader-rate">Velocidad<select id="reader-rate"><option value="0.75">Más despacio</option><option value="0.9">Un poco más despacio</option><option value="1" selected>Normal</option><option value="1.15">Un poco más rápido</option><option value="1.3">Más rápido</option></select></label>
       <button id="test-reader-voice" type="button">Probar voz</button>
      </div>
-    </details><span id="reader-status" class="reader-status" role="status" aria-live="polite"></span>
+    </details></div><span id="reader-status" class="reader-status" role="status" aria-live="polite"></span>
    </div>
 
    <div class="deck">
@@ -768,4 +768,4 @@ document.getElementById('play-drive-video').addEventListener('click',()=>{
 });
 
 </script>
-</body></html>
+<dialog class="phonon-info-dialog" id="phonon-info-dialog" aria-label="Información"><section class="phonon-credits" aria-label="Voces y licencias"><h3>Voces y licencias</h3><p><a href="https://huggingface.co/gradium/phonon-40m-es">Phonon 40M Español</a> de Gradium · versión Q8 · <a href="https://creativecommons.org/licenses/by-nc/4.0/deed.es">CC BY-NC 4.0</a> (uso no comercial).</p><p><a href="https://huggingface.co/gradium/phonon-voices">Catálogo de voces de Gradium</a> · <a href="https://www.apache.org/licenses/LICENSE-2.0">Apache 2.0</a>.</p></section><form method="dialog"><button type="submit" autofocus>Cerrar</button></form></dialog><script>document.getElementById("phonon-info-trigger").addEventListener("click",()=>document.getElementById("phonon-info-dialog").showModal());</script></body></html>
